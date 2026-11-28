@@ -233,6 +233,30 @@ function bearer(req) {
   return m ? m[1] : '';
 }
 
+async function verifyCurrentStar(token) {
+  const result = await fetch('https://api.github.com/user/starred/' + STAR_REPO, {
+    headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token, 'User-Agent': UA },
+    signal: AbortSignal.timeout(10000)
+  });
+  if (result.status === 204) return true;
+  if (result.status === 404) return false;
+  const failure = new Error('github_star_check_failed');
+  failure.status = result.status === 401 ? 401 : ([403, 429].includes(result.status) ? 429 : 502);
+  throw failure;
+}
+
+app.get('/verify-star', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!ALLOW.includes(req.headers.origin || '')) return res.status(403).json({ error: 'origin_not_allowed' });
+  const token = bearer(req);
+  if (!token) return res.status(401).json({ error: 'github_login_required' });
+  try {
+    return res.json({ starred: await verifyCurrentStar(token), repo: STAR_REPO });
+  } catch (error) {
+    return res.status(error.status || 502).json({ error: error.message });
+  }
+});
+
 async function fetchStarred(login, opt) {
   opt = opt || {};
   const key = String(login).toLowerCase();
@@ -404,28 +428,15 @@ app.post('/token', async (req, res) => {
     /* 把 token 暂存一份：复查时前端会自己带，万一没带这里还能兜底 */
     if (me.login) tokenStore.set(String(me.login).toLowerCase(), { tok: t.access_token, at: Date.now() });
 
-    /* 顺便把「有没有点星」一起问出来：登录这一步就能决定给不给下载。
-       名单里已经有他 → 直接算通过，一次 API 都不用调。 */
-    let starred = false, assumed = '';
-    if (knownStars.has(String(me.login).toLowerCase())) {
-      starred = true;
-    } else {
-      try {
-        starred = (await fetchStarred(me.login, { fresh: true, token: t.access_token })).starred;
-      } catch (e) {
-        /* 额度用完 → 放行（不给验证结论，但也不把人拦在门外）。 */
-        if (e && e.rateLimited) { starred = true; assumed = 'rate_limited'; }
-      }
-      /* 这一趟确认他是点过星的，顺手记进名单，以后他就走 webhook 那条零调用的路 */
-      if (starred) noteStar(me.login);
-    }
+    let starred = false;
+    try { starred = await verifyCurrentStar(t.access_token); } catch (e) { /* 用户仍可登录并重试验证。 */ }
 
     /* 把 token 一并交回浏览器：之后每次复查「点没点星」都带上它，
        走的是这个用户自己的 5000 次/小时额度，不再受服务器出口 IP 那 60 次连累。
        这个 OAuth App 的 scope 是空的，token 只能读公开数据 + 「你是谁」，
        而页面本来就把身份证号手机号存在同一份 localStorage 里 —— 风险并不比那更高。 */
     res.json({
-      login: me.login || '', name: me.name || '', starred, assumed, repo: STAR_REPO,
+      login: me.login || '', name: me.name || '', starred, repo: STAR_REPO,
       token: t.access_token || '', v: VERSION, at: Date.now()
     });
   } catch (e) {

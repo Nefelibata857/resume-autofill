@@ -1,5 +1,7 @@
 # 登录门的换 token 后端
 
+正式下载按钮使用 `GET /verify-star`，凭当前登录账号的 GitHub token 实时检查本仓库的 Star。未点 Star、登录失效、限流和上游错误均不会启动下载。离线 HTML 在访客浏览器生成，已填写的简历资料不发送给验证服务。下文的 `/star` 和 webhook 名单说明保留供旧客户端参考。
+
 ## 为什么需要它
 
 GitHub 已经下线了 OAuth 隐式流（`response_type=token` 不再返回 `#access_token`，只会回 `?code=xxx`）。
