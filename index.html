@@ -8305,6 +8305,7 @@ function offlinePatch(html) {
 }
 
 async function dlTool() {
+  if (!await ghStarRun(false, true)) return;
   var html = '';
   saveData();   /* 先把当前改动写进当前套件，快照里的 PF 才是最新的 */
   toast('正在生成文件…', 1200);
@@ -9595,7 +9596,7 @@ var GH_CLIENT = 'Ov23li7TDJXKaxFNgIxd';
    为什么不用 Cloudflare Worker：workers.dev 在国内被 DNS 污染，打不开；onrender.com 可达。 */
 var GH_API = 'https://resume-autofill-gate.onrender.com/token';
 /* 点星门：只读公开的 stargazers 名单，不碰任何用户权限 */
-var GH_STAR_API = GH_API.replace(/\/token$/, '/star');
+var GH_STAR_API = GH_API.replace(/\/token$/, '/verify-star');
 var GH_REPO = 'Nefelibata857/resume-autofill';
 var GH_REPO_URL = 'https://github.com/' + GH_REPO;
 var ghBarKind = '';
@@ -9829,7 +9830,7 @@ function ghBackHome() {
     toast('登录成功，正在回到原来那页…', 2500);
     setTimeout(function () { try { window.close(); } catch (e) {} }, 900);
   } else {
-    toast('GitHub 登录成功（' + ((ghAuth() || {}).login || '') + '），现在可以下载了', 4500);
+    toast(ghStarred() ? 'GitHub 登录与 Star 验证成功' : 'GitHub 登录成功，请点亮 Star 后验证', 4500);
   }
 }
 
@@ -9862,10 +9863,10 @@ async function ghFinish(code, state) {
     ghBar('srv', '请求后端失败：' + ((e && e.message) || e) + '（' + GH_API + '）');
     return false;
   }
-  ghSave({ t: 'srv', tok: j.token || '', login: j.login, name: j.name || '', at: Date.now(), star: j.starred ? 1 : 0 });
+  ghSave({ t: 'srv', tok: j.token || '', login: j.login, name: j.name || '', at: Date.now(), star: j.starred === true && !j.assumed ? 1 : 0 });
   uiDl();
   /* 没点星的话登录只算完成一半：提示条继续挂着，别让它归零 */
-  if (j.starred) ghBar(null); else ghBar('star');
+  if (ghStarred()) ghBar(null); else ghBar('star');
   return true;
 }
 
@@ -9883,12 +9884,12 @@ function ghCheckStar(tries, quiet) {
   return ghStarP;
 }
 
-async function ghStarRun(quiet) {
+async function ghStarRun(quiet, forDownload) {
   var a = ghAuth();
   if (!a || !a.login) return false;
-  if (a.star === 1) return true;
+  if (!a.tok) { if (!quiet) ghLogin(); return false; }
 
-  var rounds = quiet ? 1 : 3;
+  var rounds = quiet || forDownload ? 1 : 3;
   var last = '', bad = false;
 
   for (var i = 0; i < rounds; i++) {
@@ -9896,35 +9897,33 @@ async function ghStarRun(quiet) {
     var j = null;
     bad = false;
     try {
-      /* fresh=1 让后端跳过 3 分钟缓存 —— 刚点完星必须拿到当下的真实状态。
-         带上登录时拿到的 token：后端用它去问 GitHub 就能吃到 5000 次/小时的额度，
-         不会再被「匿名 60 次/小时、还按出口 IP 算」卡住（别人把服务器 IP 打光了也能查）。 */
-      var r = await fetch(GH_STAR_API + '?login=' + encodeURIComponent(a.login) + '&fresh=1&_=' + Date.now(),
-                          { cache: 'no-store', headers: a.tok ? { Authorization: 'Bearer ' + a.tok } : {} });
+      var r = await fetch(GH_STAR_API, { cache: 'no-store', headers: { Authorization: 'Bearer ' + a.tok } });
       j = await r.json().catch(function () { return {}; });
-      /* 后端还是旧版本（没有 /star）：说清楚，别让人以为是自己没点星 */
       if (r.status === 404 || r.status === 405) {
-        if (!quiet) ghBar('srv', '后端版本 ' + ((j && j.version) || '未知') + '，还没有 /star 接口，等它重新部署完再点一次');
+        if (!quiet) ghBar('srv', 'Star 验证服务尚未更新，请稍后再试。');
         return false;
       }
-      /* 429 = GitHub 那边的接口额度用完了（匿名每小时 60 次，按出口 IP 算），
-         不是「你没点星」。这种情况直接放行 —— 这道门防的是白嫖，不是防人。
-         （新后端已经把 429 折成 starred:true + assumed，这里留着兼容还没更新的旧后端） */
+      if (r.status === 401) {
+        if ((ghAuth() || {}).tok !== a.tok) return false;
+        ghClear(); uiDl();
+        if (!quiet) ghBar('fail', 'GitHub 登录已失效，请重新登录。');
+        return false;
+      }
       if (r.status === 429) {
-        a.star = 1; ghSave(a); uiDl(); ghBar(null);
-        if (!quiet) toast('GitHub 接口额度用完了，没能验证点星，先让你下载', 5000);
-        return true;
+        if (!quiet) ghBar('srv', 'GitHub 暂时限制了验证请求，请稍后再试。');
+        return false;
       }
       if (!r.ok) {
         bad = true;
         last = String((j && (j.description || j.error)) || ('HTTP ' + r.status));
-      } else if (j && j.starred) {
+      } else if (j && j.starred === true && !j.assumed) {
+        if ((ghAuth() || {}).tok !== a.tok) return false;
         a.star = 1; ghSave(a); uiDl(); ghBar(null);
-        toast(j.assumed
-          ? '没能向 GitHub 验证（接口额度用完了），先让你下载'
-          : '已确认你点过 star，现在可以下载了', 4200);
+        if (!quiet && !forDownload) toast('已确认你点过 Star，现在可以下载了', 4200);
         return true;
       } else {
+        if ((ghAuth() || {}).tok !== a.tok) return false;
+        a.star = 0; ghSave(a);
         last = 'no';
       }
     } catch (e) {
@@ -10037,7 +10036,10 @@ document.getElementById('btn-dl').addEventListener('click', () => {
 window.addEventListener('storage', function (e) {
   if (e && e.key !== null && e.key !== GH_AUTH_KEY) return;
   uiDl();
-  if (ghLogged()) { ghBar(null); toast('GitHub 登录成功，现在可以下载了', 4500); }
+  if (ghLogged()) {
+    ghBar(ghStarred() ? null : 'star');
+    toast(ghStarred() ? 'GitHub 登录与 Star 验证成功' : 'GitHub 登录成功，请点亮 Star 后验证', 4500);
+  }
 });
 window.addEventListener('message', function (e) {
   if (e && e.origin === location.origin && e.data && e.data.t === 'gh-ok') uiDl();
